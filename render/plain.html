@@ -1,0 +1,37 @@
+<!doctype html><html><head><meta charset="utf-8">
+<style>html,body{margin:0;width:540px;height:960px;overflow:hidden;background:#2e3a4e}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script></head><body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from './loaders/GLTFLoader.js';
+// PLAIN render: default GLTFLoader materials, NO texture compositing, NO material edits.
+const q=new URLSearchParams(location.search);
+const file=q.get('f')||'Rereeeajaaa2-fixed.glb';
+const closeup=q.get('close')==='1';
+const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+renderer.setSize(540,960);renderer.setPixelRatio(1);
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.0;
+document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x2e3a4e);
+const camera=new THREE.PerspectiveCamera(32,540/960,0.01,100);
+scene.add(new THREE.HemisphereLight(0xffffff,0x3a4152,1.5));
+const key=new THREE.DirectionalLight(0xffe6c2,2.6);scene.add(key);
+const fill=new THREE.DirectionalLight(0x9ec5ff,0.9);scene.add(fill);
+new GLTFLoader().load('../candidates/'+file,gltf=>{
+  const model=gltf.scene;scene.add(model);
+  const box=new THREE.Box3().setFromObject(model);
+  const center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3());
+  const disc=new THREE.Mesh(new THREE.CircleGeometry(Math.max(size.x,size.z)*1.3,48),
+    new THREE.MeshStandardMaterial({color:0x141a26,roughness:1}));
+  disc.rotation.x=-Math.PI/2;disc.position.set(center.x,box.min.y+0.001,center.z);scene.add(disc);
+  let dist,lookY;
+  if(closeup){dist=size.y*1.05;lookY=box.min.y+size.y*0.82;}
+  else{dist=(size.y/2)/Math.tan(THREE.MathUtils.degToRad(16))*1.18;lookY=center.y;}
+  camera.position.set(center.x,lookY+size.y*0.04,center.z-dist);
+  camera.lookAt(center.x,lookY,center.z);
+  key.position.set(center.x-dist*0.5,center.y+size.y*0.9,center.z-dist*0.8);
+  fill.position.set(center.x+dist*0.7,center.y+size.y*0.3,center.z-dist*0.6);
+  renderer.render(scene,camera);document.title='DONE';
+},undefined,e=>{document.title='ERR '+e.message;});
+</script></body></html>
