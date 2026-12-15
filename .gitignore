@@ -1,0 +1,12 @@
+candidates/*.zip
+video.mp4
+frame-*.jpg
+popup-zoom.jpg
+avatar-*.png
+candidates/thumbs/
+render/node_modules/
+hair/raw/
+cowo/*.zip
+cowo/hair/raw/
+cowo-vshape/raw/
+cowo-tinggi/raw/
