@@ -1,0 +1,138 @@
+<!doctype html><html><head><meta charset="utf-8">
+<style>html,body{margin:0;padding:0;width:540px;height:960px;overflow:hidden;background:#2b3648}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from './loaders/GLTFLoader.js';
+// Query params:
+//   hide=5        primitive index(es) of the character mesh to hide, comma separated (default 5; hide=none hides nothing)
+//   hair=<file>   GLB file name inside ../hair/ to fit onto the head; omit for hide-only proof
+//   s=1.0         hair scale
+//   top=105.1     world Y of the hair bounding-box top (character head top is 104.777, feet ~100.06)
+//   dx=0 dz=0     extra hair offset after centering on the head (head center x=0, z=-0.12)
+//   ry=-90        hair rotation Y in degrees. Catalog hair front faces -X, character front faces -Z, so -90 aligns them.
+//   a=0           camera angle, 0 = front (same convention as angles.html)
+//   close=1       close-up framing on the head
+const q = new URLSearchParams(location.search);
+const hideParam = q.get('hide') ?? '5';
+const hide = hideParam === 'none' ? [] : hideParam.split(',').map(Number);
+const hairFile = q.get('hair');
+const hairScale = parseFloat(q.get('s') || '1.0');
+const hairTop = parseFloat(q.get('top') || '105.1');
+const dx = parseFloat(q.get('dx') || '0');
+const dz = parseFloat(q.get('dz') || '0');
+const ry = parseFloat(q.get('ry') || '-90');
+const angleDeg = parseFloat(q.get('a') || '0');
+const closeup = q.get('close') === '1';
+const W = 540, H = 960;
+const renderer = new THREE.WebGLRenderer({antialias:true, preserveDrawingBuffer:true});
+renderer.setSize(W, H);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const bgc = document.createElement('canvas'); bgc.width = 2; bgc.height = 512;
+const bctx = bgc.getContext('2d');
+const grad = bctx.createLinearGradient(0, 0, 0, 512);
+grad.addColorStop(0, '#3a465c'); grad.addColorStop(0.6, '#2e3a4e'); grad.addColorStop(1, '#232e40');
+bctx.fillStyle = grad; bctx.fillRect(0, 0, 2, 512);
+const bgTex = new THREE.CanvasTexture(bgc);
+bgTex.colorSpace = THREE.SRGBColorSpace;
+scene.background = bgTex;
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.01, 100);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x3a4152, 1.5));
+const key = new THREE.DirectionalLight(0xffe6c2, 2.6);
+const fill = new THREE.DirectionalLight(0x9ec5ff, 0.9);
+scene.add(key); scene.add(fill);
+const loader = new GLTFLoader();
+
+function finish(model, extra) {
+  scene.add(model);
+  if (extra) scene.add(extra);
+  const box = new THREE.Box3().setFromObject(model);
+  if (extra) box.union(new THREE.Box3().setFromObject(extra));
+  const charBox = new THREE.Box3().setFromObject(model);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const height = size.y;
+  const radius = Math.max(size.x, size.z) / 2;
+  const disc = new THREE.Mesh(
+    new THREE.CircleGeometry(Math.max(charBox.getSize(new THREE.Vector3()).x, charBox.getSize(new THREE.Vector3()).z) * 1.3, 48),
+    new THREE.MeshStandardMaterial({color: 0x141a26, roughness: 1})
+  );
+  disc.rotation.x = -Math.PI / 2;
+  disc.position.set(0, charBox.min.y + 0.001, charBox.getCenter(new THREE.Vector3()).z);
+  scene.add(disc);
+  const a = THREE.MathUtils.degToRad(angleDeg);
+  let dist, lookY;
+  if (closeup) {
+    dist = height * 1.05;
+    lookY = charBox.min.y + charBox.getSize(new THREE.Vector3()).y * 0.82;
+  } else {
+    const fitH = (height / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const fitW = (radius * 1.15) / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect);
+    dist = Math.max(fitH, fitW) * 1.18;
+    lookY = center.y;
+  }
+  camera.position.set(center.x - Math.sin(a) * dist, lookY + height * 0.04, center.z - Math.cos(a) * dist);
+  camera.lookAt(center.x, lookY, center.z);
+  key.position.set(center.x - Math.sin(a + 0.6) * dist, center.y + height * 0.9, center.z - Math.cos(a + 0.6) * dist);
+  fill.position.set(center.x - Math.sin(a - 0.9) * dist, center.y + height * 0.3, center.z - Math.cos(a - 0.9) * dist);
+  renderer.render(scene, camera);
+  document.title = 'DONE';
+}
+
+loader.load('../candidates/3-blackhair-widepants-Rereeeajaaa2.glb', (gltf) => {
+  const model = gltf.scene;
+  // composite every texture over white (face decal alpha -> soft blush, as in v2)
+  const seen = new Set();
+  let meshIndex = -1; // GLTFLoader makes one Mesh per primitive, in primitive order
+  model.traverse(o => {
+    if (o.isMesh) {
+      meshIndex++;
+      const idx = meshIndex;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      console.log('primitive', idx, mats.map(m => m && m.name).join(','));
+      if (hide.includes(idx)) o.visible = false;
+      mats.forEach((m) => {
+        if (m && m.map && m.map.image && !seen.has(m.map)) {
+          seen.add(m.map);
+          const img = m.map.image;
+          const c = document.createElement('canvas');
+          c.width = img.width; c.height = img.height;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, c.width, c.height);
+          ctx.drawImage(img, 0, 0);
+          m.map.image = c;
+          m.map.colorSpace = THREE.SRGBColorSpace;
+          m.map.needsUpdate = true;
+        }
+        if (m) { m.roughness = 0.9; m.metalness = 0.0; }
+      });
+    }
+  });
+  if (!hairFile) { finish(model, null); return; }
+  loader.load('../hair/' + hairFile, (hg) => {
+    const hair = hg.scene;
+    hair.traverse(o => {
+      if (o.isMesh) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        mats.forEach(m => { if (m) { m.roughness = 0.85; m.metalness = 0; if (m.map) m.map.colorSpace = THREE.SRGBColorSpace; } });
+      }
+    });
+    const wrap = new THREE.Group();
+    hair.rotation.y = THREE.MathUtils.degToRad(ry);
+    hair.scale.setScalar(hairScale);
+    wrap.add(hair);
+    wrap.updateMatrixWorld(true);
+    const hb = new THREE.Box3().setFromObject(wrap);
+    const hc = hb.getCenter(new THREE.Vector3());
+    // center hair bbox on head (x=0, z=-0.12), top at hairTop
+    wrap.position.set(0 + dx - hc.x, hairTop - hb.max.y, -0.12 + dz - hc.z);
+    finish(model, wrap);
+  }, undefined, (e) => { document.title = 'ERR hair ' + e.message; console.error(e); });
+}, undefined, (e) => { document.title = 'ERR ' + e.message; console.error(e); });
+</script></body></html>
