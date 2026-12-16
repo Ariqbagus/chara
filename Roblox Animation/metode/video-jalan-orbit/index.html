@@ -1,0 +1,153 @@
+<!doctype html><html><head><meta charset="utf-8">
+<style>html,body{margin:0;width:360px;height:640px;overflow:hidden;background:#2b3648}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"../render/three.module.js"}}</script>
+</head><body><script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from '../render/loaders/GLTFLoader.js';
+const W=360,H=640;
+const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+renderer.setSize(W,H);renderer.setPixelRatio(1);
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+const bgc=document.createElement('canvas');bgc.width=2;bgc.height=512;
+const bx=bgc.getContext('2d'),gr=bx.createLinearGradient(0,0,0,512);
+gr.addColorStop(0,'#46536b');gr.addColorStop(.6,'#303d52');gr.addColorStop(1,'#232e40');
+bx.fillStyle=gr;bx.fillRect(0,0,2,512);
+const bg=new THREE.CanvasTexture(bgc);bg.colorSpace=THREE.SRGBColorSpace;scene.background=bg;
+scene.fog=new THREE.Fog(0x2b3648,16,44);
+const camera=new THREE.PerspectiveCamera(34,W/H,.01,120);
+scene.add(new THREE.HemisphereLight(0xffffff,0x3a4152,1.55));
+const key=new THREE.DirectionalLight(0xffe6c2,2.6);
+key.castShadow=true;key.shadow.mapSize.set(1024,1024);
+key.shadow.camera.left=-6;key.shadow.camera.right=6;key.shadow.camera.top=9;key.shadow.camera.bottom=-2;
+key.shadow.camera.near=1;key.shadow.camera.far=40;key.shadow.bias=-.0005;
+scene.add(key,key.target);
+const fill=new THREE.DirectionalLight(0x9ec5ff,.9);scene.add(fill);
+// ground: centre path + cross stripes (spacing = 1.30 = one stride)
+const gc=document.createElement('canvas');gc.width=256;gc.height=256;
+const g=gc.getContext('2d');
+g.fillStyle='#242e40';g.fillRect(0,0,256,256);
+g.fillStyle='#2f3c54';g.fillRect(78,0,100,256);
+g.fillStyle='#4a5872';g.fillRect(0,0,256,10);
+g.fillStyle='#3d4b66';g.fillRect(74,0,4,256);g.fillRect(178,0,4,256);
+const gt=new THREE.CanvasTexture(gc);
+gt.wrapS=gt.wrapT=THREE.RepeatWrapping;gt.repeat.set(1,62);gt.colorSpace=THREE.SRGBColorSpace;gt.anisotropy=4;
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(36,80.6),new THREE.MeshStandardMaterial({map:gt,roughness:1}));
+ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;scene.add(ground);
+// side posts for parallax while walking
+const postMat=new THREE.MeshStandardMaterial({color:0x55637c,roughness:.9});
+const lampMat=new THREE.MeshStandardMaterial({color:0xffd9a0,emissive:0xffb85c,emissiveIntensity:1.4});
+for(let i=0;i<16;i++)for(const sx of[-3.4,3.4]){
+  const z=16-i*4.2;
+  const post=new THREE.Mesh(new THREE.BoxGeometry(.16,2.6,.16),postMat);
+  post.position.set(sx,1.3,z);post.castShadow=true;scene.add(post);
+  const lamp=new THREE.Mesh(new THREE.SphereGeometry(.17,16,12),lampMat);
+  lamp.position.set(sx,2.75,z);scene.add(lamp);
+}
+// ---- smooth CPU skinning on Dark kepala Rereee GLB ----
+// GLB coords: y -3.20..3.07 (feet..hair), front faces -Z, z centre ~-0.88.
+// Shift so feet y=0, centre z=0. Hip y=2.35, knee y=1.15, shoulder y=4.05.
+const YS=3.20,ZS=0.88;
+const PIV={
+  upper:new THREE.Vector3(0,2.45,0),
+  armL:new THREE.Vector3(-0.72,4.05,0),armR:new THREE.Vector3(0.72,4.05,0),
+  legL:new THREE.Vector3(-0.42,2.35,0),legR:new THREE.Vector3(0.42,2.35,0),
+  kneeL:new THREE.Vector3(-0.42,1.15,0),kneeR:new THREE.Vector3(0.42,1.15,0),
+};
+const smooth=(a,b,x)=>{const t=Math.min(1,Math.max(0,(x-a)/(b-a)));return t*t*(3-2*t);};
+// weights [upper,armL,armR,thighL,thighR,shinL,shinR]
+function weights(prim,p){
+  const x=p.x,y=p.y,ax=Math.abs(x),left=x<0;
+  const legW=(side)=>{ // side 0=left 1=right; blend thigh->shin around knee
+    const s=smooth(1.45,0.95,y);
+    const w=[0,0,0,0,0,0,0];
+    w[side?4:3]=1-s;w[side?6:5]=s;return w;
+  };
+  if(prim===0||prim===10)return legW(0);       // left platform + skin leg
+  if(prim===1||prim===11)return legW(1);       // right platform + skin leg
+  if(prim===2){ // shorts: upper -> thigh by height, split by side
+    const wl=1-smooth(2.45,2.05,y),wu=1-wl;
+    return left?[wu,0,0,wl,0,0,0]:[wu,0,0,0,wl,0,0];
+  }
+  if(prim===3){ // sweater torso + sleeves: lateral low verts follow arms
+    let wa=smooth(0.55,0.88,ax)*(1-smooth(4.15,4.45,y));
+    return left?[1-wa,wa,0,0,0,0,0]:[1-wa,0,wa,0,0,0,0];
+  }
+  return[1,0,0,0,0,0,0]; // head, hair, torso, accessories
+}
+const root=new THREE.Group();scene.add(root);
+const skinned=[];
+new GLTFLoader().load('../../avatar/cewek/dark001s/Dark001S-rereee-head-no-tail.glb',gltf=>{
+  const meshes=[];gltf.scene.traverse(o=>{if(o.isMesh)meshes.push(o);});
+  meshes.forEach((mesh,prim)=>{
+    const mat=Array.isArray(mesh.material)?mesh.material[0]:mesh.material;
+    if(mat){mat.roughness=.9;mat.metalness=0;mat.transparent=false;mat.depthWrite=true;
+      if(mat.map)mat.map.colorSpace=THREE.SRGBColorSpace;}
+    const geo=mesh.geometry,pos=geo.attributes.position;
+    const base=new Float32Array(pos.count*3),wts=new Float32Array(pos.count*7);
+    const v=new THREE.Vector3();
+    for(let i=0;i<pos.count;i++){
+      v.fromBufferAttribute(pos,i);
+      const p=new THREE.Vector3(v.x,v.y+YS,v.z+ZS);
+      base.set([p.x,p.y,p.z],i*3);wts.set(weights(prim,p),i*7);
+    }
+    const m=new THREE.Mesh(geo,mat);m.castShadow=true;m.frustumCulled=false;
+    root.add(m);skinned.push({geo,base,wts,count:pos.count});
+  });
+  window.ready=true;window.setTime(0);
+},undefined,e=>{document.title='ERR '+e.message;console.error(e);});
+// ---- gait: stance angle linear (foot speed = ground speed, no slide),
+// swing returns with knee bend. Stride/step = 2*L*sin(A), speed matched. ----
+const A=0.28,T=1.0,LEG=2.35;
+const SPEED=(2*(2*LEG*Math.sin(A)))/T; // 2.60 u/s
+function gait(ph){ // ph in cycles for this leg -> [hipAngle,kneeAngle]
+  const p=((ph%1)+1)%1;
+  if(p<0.5)return[A*(1-4*p),0.06];                    // stance: front -> back, linear
+  const s=(p-0.5)*2;                                   // swing 0..1
+  return[-A*Math.cos(Math.PI*s),0.06+0.85*Math.sin(Math.PI*s)];
+}
+const _e=new THREE.Euler(),_q=new THREE.Quaternion(),_one=new THREE.Vector3(1,1,1);
+function partMatrix(piv,rx,ry,rz,extraY){
+  _e.set(rx,ry,rz);_q.setFromEuler(_e);
+  const m=new THREE.Matrix4().compose(new THREE.Vector3(piv.x,piv.y+(extraY||0),piv.z),_q,_one);
+  return m.multiply(new THREE.Matrix4().makeTranslation(-piv.x,-piv.y,-piv.z));
+}
+window.setTime=t=>{
+  const ph=t/T;
+  const [hipL,kneeL]=gait(ph),[hipR,kneeR]=gait(ph+0.5);
+  const bob=0.045*Math.abs(Math.sin(2*Math.PI*ph));
+  const sway=0.04*Math.sin(2*Math.PI*ph),yaw=0.07*Math.sin(2*Math.PI*ph);
+  const upperM=partMatrix(PIV.upper,0.05,yaw,sway,bob);
+  // arms swing opposite to same-side leg
+  const armLM=upperM.clone().multiply(partMatrix(PIV.armL,-0.55*hipL,0,0.06,0));
+  const armRM=upperM.clone().multiply(partMatrix(PIV.armR,-0.55*hipR,0,-0.06,0));
+  const thighLM=partMatrix(PIV.legL,hipL,0,0,bob*0.4);
+  const thighRM=partMatrix(PIV.legR,hipR,0,0,bob*0.4);
+  const shinLM=thighLM.clone().multiply(partMatrix(PIV.kneeL,kneeL,0,0,0));
+  const shinRM=thighRM.clone().multiply(partMatrix(PIV.kneeR,kneeR,0,0,0));
+  const mats=[upperM,armLM,armRM,thighLM,thighRM,shinLM,shinRM];
+  const v=new THREE.Vector3(),acc=new THREE.Vector3(),tmp=new THREE.Vector3();
+  for(const s of skinned){
+    const arr=s.geo.attributes.position.array;
+    for(let i=0;i<s.count;i++){
+      v.set(s.base[i*3],s.base[i*3+1],s.base[i*3+2]);acc.set(0,0,0);
+      for(let k=0;k<7;k++){const w=s.wts[i*7+k];if(!w)continue;
+        tmp.copy(v).applyMatrix4(mats[k]);acc.addScaledVector(tmp,w);}
+      arr[i*3]=acc.x;arr[i*3+1]=acc.y;arr[i*3+2]=acc.z;
+    }
+    s.geo.attributes.position.needsUpdate=true;s.geo.computeVertexNormals();
+  }
+  root.position.set(0,0,13-SPEED*t); // walks toward -Z (her front)
+  const al=2*Math.PI*t/10,dist=12.6;   // camera: one full 360 orbit in 10s
+  camera.position.set(Math.sin(al)*dist,4.0,root.position.z-Math.cos(al)*dist);
+  camera.lookAt(0,2.95,root.position.z);
+  key.position.set(Math.sin(al+0.6)*9,9,root.position.z-Math.cos(al+0.6)*9);
+  key.target.position.set(0,2,root.position.z);
+  fill.position.set(Math.sin(al-0.9)*9,4.5,root.position.z-Math.cos(al-0.9)*9);
+  renderer.render(scene,camera);
+};
+window.ready=false;
+</script></body></html>
