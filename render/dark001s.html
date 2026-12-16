@@ -1,0 +1,99 @@
+<!doctype html><html><head><meta charset="utf-8">
+<style>html,body{margin:0;padding:0;width:540px;height:960px;overflow:hidden;background:#2b3648}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from './loaders/GLTFLoader.js';
+const q = new URLSearchParams(location.search);
+const angleDeg = parseFloat(q.get('a') || '0');
+const closeup = q.get('close') === '1';
+const W=540,H=960;
+const renderer = new THREE.WebGLRenderer({antialias:true, preserveDrawingBuffer:true});
+renderer.setSize(W,H);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+// vertical gradient background like v2
+const bgc = document.createElement('canvas'); bgc.width=2; bgc.height=512;
+const bctx = bgc.getContext('2d');
+const grad = bctx.createLinearGradient(0,0,0,512);
+grad.addColorStop(0,'#3a465c'); grad.addColorStop(0.6,'#2e3a4e'); grad.addColorStop(1,'#232e40');
+bctx.fillStyle=grad; bctx.fillRect(0,0,2,512);
+const bgTex = new THREE.CanvasTexture(bgc);
+bgTex.colorSpace = THREE.SRGBColorSpace;
+scene.background = bgTex;
+const camera = new THREE.PerspectiveCamera(32, W/H, 0.01, 100);
+// lights: warm key + cool fill + ambient hemisphere
+scene.add(new THREE.HemisphereLight(0xffffff, 0x3a4152, 1.5));
+const key = new THREE.DirectionalLight(0xffe6c2, 2.6);
+const fill = new THREE.DirectionalLight(0x9ec5ff, 0.9);
+scene.add(key); scene.add(fill);
+const loader = new GLTFLoader();
+loader.load('../dark001s/Dark001S-fixed.glb', (gltf)=>{
+  const model = gltf.scene;
+  // composite every texture over white (face decal alpha -> soft blush, as in v2)
+  const seen = new Set();
+  model.traverse(o=>{
+    if(o.isMesh){
+      const mats = Array.isArray(o.material)?o.material:[o.material];
+      mats.forEach(m=>{
+        if(false){
+          seen.add(m.map);
+          const img = m.map.image;
+          const c = document.createElement('canvas');
+          c.width = img.width; c.height = img.height;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#ffffff'; ctx.fillRect(0,0,c.width,c.height);
+          ctx.drawImage(img,0,0);
+          m.map.image = c;
+          m.map.colorSpace = THREE.SRGBColorSpace;
+          m.map.needsUpdate = true;
+        }
+        if(m){ m.roughness = 0.9; m.metalness = 0.0; }
+      });
+    }
+  });
+  scene.add(model);
+  const box = new THREE.Box3().setFromObject(model);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const height = size.y;
+  const radius = Math.max(size.x, size.z)/2;
+  // floor disc like v2
+  const disc = new THREE.Mesh(
+    new THREE.CircleGeometry(radius*2.6, 48),
+    new THREE.MeshStandardMaterial({color:0x141a26, roughness:1})
+  );
+  disc.rotation.x = -Math.PI/2;
+  disc.position.set(center.x, box.min.y+0.001, center.z);
+  scene.add(disc);
+  // camera orbit: angle 0 = front. Model front faces +Z (verified against v2 pose).
+  const a = THREE.MathUtils.degToRad(angleDeg);
+  let dist, lookY;
+  if(closeup){
+    dist = height*1.05;
+    lookY = box.min.y + height*0.82;
+  } else {
+    const fitH = (height/2) / Math.tan(THREE.MathUtils.degToRad(camera.fov/2));
+    const fitW = (radius*1.15) / (Math.tan(THREE.MathUtils.degToRad(camera.fov/2))*camera.aspect);
+    dist = Math.max(fitH, fitW) * 1.18;
+    lookY = center.y;
+  }
+  // model front faces -Z; a=0 front, a=90 character's left side
+  camera.position.set(
+    center.x - Math.sin(a)*dist,
+    lookY + height*0.04,
+    center.z - Math.cos(a)*dist
+  );
+  camera.lookAt(center.x, lookY, center.z);
+  // lights relative to camera side so every angle is lit like v2 front
+  key.position.set(center.x - Math.sin(a+0.6)*dist, center.y + height*0.9, center.z - Math.cos(a+0.6)*dist);
+  fill.position.set(center.x - Math.sin(a-0.9)*dist, center.y + height*0.3, center.z - Math.cos(a-0.9)*dist);
+  renderer.render(scene, camera);
+  document.title = 'DONE';
+}, undefined, (e)=>{ document.title='ERR '+e.message; console.error(e); });
+</script></body></html>
