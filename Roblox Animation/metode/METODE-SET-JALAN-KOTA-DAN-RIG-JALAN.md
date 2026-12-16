@@ -107,12 +107,35 @@ Fase satu kaki `p` dalam siklus:
 ```text
 stance, p < 0.5:
   hipAngle = A * (1 - 4p)
-  kneeAngle = 0.06
+  kneeAngle = -0.06
 
 swing, p >= 0.5, s = (p - 0.5) * 2:
   hipAngle = -A * cos(pi * s)
-  kneeAngle = 0.06 + 0.85 * sin(pi * s)
+  kneeAngle = -(0.06 + 0.85 * sin(pi * s))
 ```
+
+### Koreksi tanda lutut, wajib, 16 Desember 2026
+
+Karakter kita menghadap `-Z`, pantat di `+Z`. Sudut lutut positif pada sumbu X
+menendang betis ke depan `-Z`: lutut menekuk terbalik seperti burung, telapak
+menghadap kamera, dan badan bawah terbaca pantat di depan. Itu yang Ariq lihat
+dan tolak: "kakinya kebalik, pantatnya di depan".
+
+Lutut manusia melipat betis ke belakang `+Z`, tumit menuju pantat. Karena itu
+untuk karakter menghadap `-Z` sudut lutut WAJIB negatif seperti rumus di atas:
+stance `-0.06`, swing `-(0.06 + 0.85 * sin(pi * s))`. Versi awal dokumen ini
+menulis positif dan itu salah, termasuk video Dark sebelumnya yang memakainya.
+
+Verifikasi wajib sebelum melapor:
+
+1. Render profil samping. Dada dan wajah di sisi arah jalan, pantat dan rambut
+   panjang di belakang, betis ayun melipat ke belakang, kaki tumpu tegak.
+2. Dari depan betis ayun tersembunyi di belakang paha, bukan menendang kamera.
+3. Bila telapak kaki menghadap kamera atau pantat terbaca di depan, tanda
+   lututnya salah, jangan dilapor sebagai selesai.
+
+Mesh kaki avatar utuh sendiri tidak terbalik; yang salah tanda sudutnya. Jangan
+memutar mesh kaki untuk menambal tanda yang salah.
 
 Kaki lain memakai fase `p + 0.5`.
 
@@ -169,6 +192,10 @@ meluncur.
 
 - Badan kaku digeser, diputar, atau dilompat-lompatkan sebagai pengganti jalan.
 - Kaki tidak melangkah, lutut tidak menekuk, atau kaki meluncur di tanah.
+- Sudut lutut positif pada karakter menghadap `-Z` sehingga kaki kebalik dan
+  pantat terbaca di depan.
+- Kepala melayang di atas kerah, atau kepala kasar berfaset karena normal
+  halus dibuang. Lihat `METODE-KEPALA-RAMBUT-KATALOG-DAN-RAPIER.md`.
 - Tiga karakter sekaligus sebelum satu karakter terbukti bisa jalan.
 - Background asal: rumah kotak tanpa proporsi, awan telur, horizon kosong,
   benda raksasa, cahaya rata, dan bayangan tidak konsisten.
