@@ -1,0 +1,153 @@
+<!doctype html><html><head><meta charset="utf-8">
+<style>html,body{margin:0;width:1080px;height:960px;overflow:hidden;background:#2b3648}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script></head><body>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from './loaders/GLTFLoader.js';
+const W=1080,H=960,renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+renderer.setSize(W,H);renderer.setPixelRatio(1);renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;
+renderer.shadowMap.enabled=true;document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x2e3a4e);
+const camera=new THREE.PerspectiveCamera(32,W/H,.01,100);
+scene.add(new THREE.HemisphereLight(0xffffff,0x3a4152,1.6));
+const key=new THREE.DirectionalLight(0xffe6c2,2.6);key.position.set(5,9,-7);key.castShadow=true;scene.add(key);
+const fill=new THREE.DirectionalLight(0x9ec5ff,.9);fill.position.set(-6,4,-5);scene.add(fill);
+for(const gx of [-2.05,2.05]){
+ const ground=new THREE.Mesh(new THREE.CircleGeometry(1.9,48),new THREE.MeshStandardMaterial({color:0x1d2534,roughness:1}));
+ ground.rotation.x=-Math.PI/2;ground.position.set(gx,-3.09,0);ground.receiveShadow=true;scene.add(ground);
+}
+const BONES=[
+ ['hips',-1,[0,-0.35,-0.25]],['spine',0,[0,0.25,-0.25]],['chest',1,[0,1.05,-0.25]],
+ ['head',2,[0,1.72,-0.25]],
+ ['shoulderL',2,[-0.82,1.45,-0.25]],['elbowL',4,[-0.99,0.45,-0.25]],['wristL',5,[-0.99,-0.35,-0.25]],
+ ['shoulderR',2,[0.82,1.45,-0.25]],['elbowR',7,[0.99,0.45,-0.25]],['wristR',8,[0.99,-0.35,-0.25]],
+ ['hipL',0,[-0.35,-0.35,-0.25]],['kneeL',10,[-0.35,-1.65,-0.25]],['ankleL',11,[-0.35,-2.80,-0.25]],
+ ['hipR',0,[0.35,-0.35,-0.25]],['kneeR',13,[0.35,-1.65,-0.25]],['ankleR',14,[0.35,-2.80,-0.25]]];
+const BI={};BONES.forEach((b,i)=>BI[b[0]]=i);
+const smooth=(a,b,x)=>{const t=Math.min(1,Math.max(0,(x-a)/(b-a)));return t*t*(3-2*t);};
+function bodyWeights(prim,p){
+ const w=new Float32Array(16),y=p.y,x=p.x;
+ const set=(o)=>{for(const k in o)w[BI[k]]=o[k];};
+ if(prim===0||prim===1)set({head:1});
+ else if(prim===7){const c=smooth(0.1,0.9,y),s=smooth(0.9,1.55,y)*smooth(0.45,0.75,Math.abs(x));
+   if(x<0)set({spine:(1-c)*(1-s),chest:c*(1-s),shoulderL:s});else set({spine:(1-c)*(1-s),chest:c*(1-s),shoulderR:s});}
+ else if(prim===3){const s=smooth(-0.45,0.05,y);set({hips:1-s,spine:s});}
+ else if(prim===10){const e=smooth(1.15,0.55,y);set({shoulderR:1-e,elbowR:e});}
+ else if(prim===11){const e=smooth(1.15,0.55,y);set({shoulderL:1-e,elbowL:e});}
+ else if(prim===12){const e=smooth(0.25,-0.25,y);set({elbowR:1-e,wristR:e});}
+ else if(prim===13){const e=smooth(0.25,-0.25,y);set({elbowL:1-e,wristL:e});}
+ else if(prim===14)set({wristR:1});else if(prim===15)set({wristL:1});
+ else if(prim===6){const e=smooth(-1.1,-1.85,y);set({hipL:1-e,kneeL:e});}
+ else if(prim===2){const e=smooth(-1.1,-1.85,y);set({hipR:1-e,kneeR:e});}
+ else if(prim===8){const e=smooth(-2.25,-2.8,y);set({kneeL:1-e,ankleL:e});}
+ else if(prim===4){const e=smooth(-2.25,-2.8,y);set({kneeR:1-e,ankleR:e});}
+ else if(prim===9)set({ankleL:1});else if(prim===5)set({ankleR:1});
+ else set({hips:1});
+ return w;
+}
+// body transforms: tall identity; chibi shorter+wider, head enlarged
+const chibiY=y=>-3.07+(y+3.07)*0.58;
+function xform(kind,prim,v){
+ if(kind==='tall')return v;
+ let x=v.x*1.22, y=chibiY(v.y), z=-0.25+(v.z+0.25)*1.12;
+ if(prim===0||prim===1){ // big chibi head around transformed head centre
+   const cy=chibiY(2.15); x*=0.95; y=cy+(y-cy)*1.62; z=-0.25+(z+0.25)*1.05;
+ }
+ return new THREE.Vector3(x,y,z);
+}
+function joints(kind,ox){
+ return BONES.map(([name,parent,j])=>{
+  const t=xform(kind,-1,new THREE.Vector3(j[0],j[1],j[2]));
+  return [name,parent,[t.x+ox,t.y,t.z]];
+ });
+}
+const characters=[]; // {bones, skinned:[{geo,base,weights,count}]}
+const loader=new GLTFLoader();
+async function build(kind,ox,jacketUrl,tex){
+ const gltf=await loader.loadAsync('../cowo-korean/CHAYANUII.glb');
+ const jacket=await fetch(jacketUrl).then(r=>r.json());
+ const skinned=[];
+ const add=(geo,mat,base,weights)=>{
+  const m=new THREE.Mesh(geo,mat);m.castShadow=true;m.frustumCulled=false;scene.add(m);
+  skinned.push({geo,base,weights,count:base.length/3});
+ };
+ const meshes=[];gltf.scene.traverse(o=>{if(o.isMesh)meshes.push(o);});
+ meshes.forEach((mesh,prim)=>{
+  if(prim>=10&&prim<=13)return;
+  let mat=(Array.isArray(mesh.material)?mesh.material[0]:mesh.material).clone();
+  if(prim===7)mat=new THREE.MeshStandardMaterial({color:0xc9ced4,roughness:.95,metalness:0});
+  mat.roughness=.9;mat.metalness=0;mat.transparent=false;mat.depthWrite=true;
+  if(mat.map)mat.map.colorSpace=THREE.SRGBColorSpace;
+  const pos=mesh.geometry.attributes.position,base=new Float32Array(pos.count*3),wts=new Float32Array(pos.count*16);
+  const geo=mesh.geometry.clone();
+  const v=new THREE.Vector3();
+  for(let i=0;i<pos.count;i++){v.fromBufferAttribute(pos,i);
+   const w=bodyWeights(prim,v);
+   if(prim===7){v.x*=0.80;v.z=-0.25+(v.z+0.25)*0.78;}
+   const t=xform(kind,prim,v);
+   base.set([t.x+ox,t.y,t.z],i*3);wts.set(w,i*16);}
+  geo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(base),3));
+  add(geo,mat,base,wts);
+ });
+ const boneMap={LowerTorso:'spine',UpperTorso:'chest',Head:'head',LeftUpperArm:'shoulderL',
+  LeftLowerArm:'elbowL',LeftHand:'wristL',RightUpperArm:'shoulderR',RightLowerArm:'elbowR',
+  RightHand:'wristR',Root:'hips',HumanoidRootNode:'hips'};
+ const n=jacket.positions.length/3,base=new Float32Array(n*3),wts=new Float32Array(n*16);
+ for(let i=0;i<n;i++){
+   base.set([jacket.positions[i*3]+ox,jacket.positions[i*3+1],jacket.positions[i*3+2]],i*3);
+   for(let k=0;k<4;k++){
+     const w=jacket.skinWeight[i*4+k];if(!w)continue;
+     wts[i*16+BI[boneMap[jacket.bones[jacket.skinIndex[i*4+k]].name]]]+=w;}
+ }
+ const geo=new THREE.BufferGeometry();
+ geo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(base),3));
+ geo.setAttribute('normal',new THREE.BufferAttribute(new Float32Array(jacket.normals),3));
+ geo.setAttribute('uv',new THREE.BufferAttribute(new Float32Array(jacket.uvs),2));
+ geo.setIndex(jacket.indices);
+ const mat=new THREE.MeshStandardMaterial({map:tex,roughness:.85,metalness:0,side:THREE.DoubleSide});
+ add(geo,mat,base,wts);
+ characters.push({bones:joints(kind,ox),skinned});
+}
+new THREE.TextureLoader().loadAsync('../rig/denim-jacket/colormap.png').then(async tex=>{
+ tex.colorSpace=THREE.SRGBColorSpace;
+ await build('tall',-2.05,'../rig/denim-jacket/garment-cagefit-tall.json',tex);
+ await build('chibi',2.05,'../rig/denim-jacket/garment-cagefit-chibi.json',tex);
+ window.ready=true;window.setPose('rest');
+}).catch(e=>{document.title='ERR '+e.message;console.error(e);});
+
+function boneMatrices(bones,pose){
+ const rot={};const R=(name,x=0,y=0,z=0)=>rot[name]=[x,y,z];
+ if(pose==='raise'){R('shoulderL',0,0,-2.35);R('shoulderR',0,0,2.35);R('elbowL',0,0,-.45);R('elbowR',0,0,.45);}
+ if(pose==='bend'){R('hips',.35);R('spine',.3);R('chest',.25);R('head',-.35);
+  R('shoulderL',-.5,0,-.15);R('shoulderR',-.5,0,.15);R('elbowL',-.7);R('elbowR',-.7);}
+ const mats=[];
+ bones.forEach(([name,parent,joint],i)=>{
+  const e=new THREE.Euler(...(rot[name]||[0,0,0]));
+  const local=new THREE.Matrix4().makeTranslation(joint[0],joint[1],joint[2])
+   .multiply(new THREE.Matrix4().makeRotationFromEuler(e))
+   .multiply(new THREE.Matrix4().makeTranslation(-joint[0],-joint[1],-joint[2]));
+  mats[i]=parent<0?local:mats[parent].clone().multiply(local);
+ });
+ return mats;
+}
+window.setPose=(pose)=>{
+ const v=new THREE.Vector3(),acc=new THREE.Vector3(),tmp=new THREE.Vector3();
+ for(const ch of characters){
+  const mats=boneMatrices(ch.bones,pose);
+  for(const s of ch.skinned){
+   const arr=s.geo.attributes.position.array;
+   for(let i=0;i<s.count;i++){
+    v.set(s.base[i*3],s.base[i*3+1],s.base[i*3+2]);acc.set(0,0,0);
+    for(let k=0;k<16;k++){const w=s.weights[i*16+k];if(!w)continue;
+     tmp.copy(v).applyMatrix4(mats[k]);acc.addScaledVector(tmp,w);}
+    arr[i*3]=acc.x;arr[i*3+1]=acc.y;arr[i*3+2]=acc.z;
+   }
+   s.geo.attributes.position.needsUpdate=true;s.geo.computeVertexNormals();
+  }
+ }
+ camera.position.set(0,0.1,-13.5);
+ camera.lookAt(0,-0.25,0);renderer.render(scene,camera);
+};
+window.ready=false;
+</script></body></html>

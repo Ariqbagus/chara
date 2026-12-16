@@ -1,0 +1,193 @@
+<!doctype html><html><head><meta charset="utf-8">
+<style>html,body{margin:0;width:540px;height:960px;overflow:hidden;background:#2b3648}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script></head><body>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from './loaders/GLTFLoader.js';
+const W=540,H=960,renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+renderer.setSize(W,H);renderer.setPixelRatio(1);renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;
+document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+const bgc=document.createElement('canvas');bgc.width=2;bgc.height=512;
+const bx=bgc.getContext('2d'),gr=bx.createLinearGradient(0,0,0,512);
+gr.addColorStop(0,'#3a465c');gr.addColorStop(.6,'#2e3a4e');gr.addColorStop(1,'#232e40');
+bx.fillStyle=gr;bx.fillRect(0,0,2,512);
+const bgTex=new THREE.CanvasTexture(bgc);bgTex.colorSpace=THREE.SRGBColorSpace;scene.background=bgTex;
+const camera=new THREE.PerspectiveCamera(32,W/H,.01,100);
+scene.add(new THREE.HemisphereLight(0xffffff,0x3a4152,1.6));
+const key=new THREE.DirectionalLight(0xffe6c2,2.6);scene.add(key);
+const fill=new THREE.DirectionalLight(0x9ec5ff,.9);scene.add(fill);
+const disc=new THREE.Mesh(new THREE.CircleGeometry(2.2,48),new THREE.MeshStandardMaterial({color:0x141a26,roughness:1}));
+disc.rotation.x=-Math.PI/2;disc.position.set(0,-2.49,0);scene.add(disc);
+
+// Skeleton only: R15-like joints from Rereeeajaaa2 proportions (y normalized, feet -2.44, head top 2.28, front -Z)
+const BONES=[
+ ['hips',-1,[0,-0.70,-0.05]],['spine',0,[0,-0.10,-0.05]],['chest',1,[0,0.70,-0.05]],['head',2,[0,1.30,-0.05]],
+ ['shoulderL',2,[-0.55,1.00,-0.05]],['elbowL',4,[-0.95,0.20,-0.05]],['wristL',5,[-1.15,-0.55,-0.05]],
+ ['shoulderR',2,[0.55,1.00,-0.05]],['elbowR',7,[0.95,0.20,-0.05]],['wristR',8,[1.15,-0.55,-0.05]],
+ ['hipL',0,[-0.32,-0.75,-0.05]],['kneeL',10,[-0.35,-1.65,-0.05]],['ankleL',11,[-0.37,-2.35,-0.05]],
+ ['hipR',0,[0.32,-0.75,-0.05]],['kneeR',13,[0.35,-1.65,-0.05]],['ankleR',14,[0.37,-2.35,-0.05]]];
+const BI={};BONES.forEach((b,i)=>BI[b[0]]=i);
+const smooth=(a,b,x)=>{const t=Math.min(1,Math.max(0,(x-a)/(b-a)));return t*t*(3-2*t);};
+const skinned=[];
+function addSkinned(geo,mat,base,weights){
+ const m=new THREE.Mesh(geo,mat);m.frustumCulled=false;scene.add(m);
+ skinned.push({geo,base,weights,count:base.length/3});
+}
+function weightsFor(kind,p,side){
+ const w=new Float32Array(16),set=o=>{for(const k in o)w[BI[k]]=o[k];};
+ const L=p.x<0, S=L?'L':'R';
+ if(kind==='head')set({head:1});
+ else if(kind==='baju'){
+   const arm=smooth(0.45,0.70,Math.abs(p.x));
+   const e=smooth(0.75,0.25,p.y), wr=smooth(-0.05,-0.45,p.y);
+   const torso={}; const c=smooth(-0.35,0.55,p.y);
+   torso.spine=(1-c)*(1-arm); torso.chest=c*(1-arm);
+   torso['shoulder'+S]=arm*(1-e); torso['elbow'+S]=arm*e*(1-wr); torso['wrist'+S]=arm*e*wr;
+   set(torso);
+ }
+ else if(kind==='celana'){
+   const k=smooth(-1.25,-1.85,p.y), a=smooth(-2.05,-2.35,p.y);
+   const center=1-smooth(0.05,0.30,Math.abs(p.x));
+   const o={}; o['hip'+S]=(1-k)*(1-center*0.5); o['knee'+S]=k*(1-a); o['ankle'+S]=k*a;
+   o.hips=center*0.5*(1-k); set(o);
+ }
+ else if(kind==='sepatu'){const o={};o['ankle'+(side<0?'L':'R')]=1;set(o);}
+ else if(kind==='arm'){const e=smooth(0.55,0.05,p.y),wr=smooth(-0.15,-0.55,p.y);const o={};
+   o['shoulder'+S]=1-e;o['elbow'+S]=e*(1-wr);o['wrist'+S]=e*wr;set(o);}
+ else if(kind==='torso'){const c=smooth(-0.1,0.6,p.y);set({spine:1-c,chest:c});}
+ else if(kind==='handL')set({wristL:1});
+ else if(kind==='handR')set({wristR:1});
+ else if(kind==='neck')set({chest:0.4,head:0.6});
+ else if(kind==='waist')set({hips:0.6,spine:0.4});
+ else set({hips:1});
+ let sum=0;for(const v of w)sum+=v; if(sum>0)for(let i=0;i<16;i++)w[i]/=sum;
+ return w;
+}
+const loader=new GLTFLoader();
+async function loadBaked(url,kind,place){
+ const gltf=await loader.loadAsync(url);const obj=gltf.scene;
+ const meshes=[];obj.traverse(o=>{if(o.isMesh)meshes.push(o);});
+ if(place)place(obj,meshes);
+ obj.updateMatrixWorld(true);
+ meshes.forEach((mesh,mi)=>{
+   let mat=Array.isArray(mesh.material)?mesh.material[0]:mesh.material;
+   mat=mat.clone();mat.roughness=.88;mat.metalness=0;mat.side=THREE.DoubleSide;
+   if(mat.map)mat.map.colorSpace=THREE.SRGBColorSpace;
+   const pos=mesh.geometry.attributes.position,base=new Float32Array(pos.count*3),wts=new Float32Array(pos.count*16);
+   const v=new THREE.Vector3();
+   const side=kind==='sepatu'?(mi===0?-1:1):0;
+   for(let i=0;i<pos.count;i++){v.fromBufferAttribute(pos,i).applyMatrix4(mesh.matrixWorld);v.y-=102.5;
+     base.set([v.x,v.y,v.z],i*3);let k2=kind;
+     if(prim===8){const uv=mesh.geometry.attributes.uv;k2=uv.getY(i)<0.50?'arm':'celana';}
+     wts.set(weightsFor(k2,v,side),i*16);}
+   const geo=mesh.geometry.clone();
+   geo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(base),3));
+   addSkinned(geo,mat,base,wts);
+ });
+}
+function placer({s=1,sx,sy,sz,top,bot,ry=0,flip,spread}){
+ return (obj,meshes)=>{
+  if(spread)meshes.forEach((m,i)=>m.position.x+=(i===0?-spread:spread));
+  const wrap=new THREE.Group();obj.rotation.y=THREE.MathUtils.degToRad(ry);
+  obj.scale.set((flip?-1:1)*(sx??s),sy??s,sz??s);wrap.add(obj);wrap.updateMatrixWorld(true);
+  const hb=new THREE.Box3().setFromObject(wrap),hc=hb.getCenter(new THREE.Vector3());
+  const y=top!==undefined?top-hb.max.y:bot-hb.min.y;
+  wrap.position.set(-hc.x,y,-0.08-hc.z);wrap.updateMatrixWorld(true);
+  // bake wrap into obj transform
+  wrap.remove(obj);obj.position.copy(wrap.position);obj.updateMatrixWorld(true);
+ };
+}
+function filler(kind,geo,pos,rotZ=0,color=0xffffff){
+ geo.translate(pos[0],pos[1],pos[2]);
+ if(rotZ){const m=new THREE.Matrix4().makeTranslation(pos[0],pos[1],pos[2])
+   .multiply(new THREE.Matrix4().makeRotationZ(rotZ))
+   .multiply(new THREE.Matrix4().makeTranslation(-pos[0],-pos[1],-pos[2]));geo.applyMatrix4(m);}
+ const mat=new THREE.MeshStandardMaterial({color:color,roughness:.9,metalness:0});
+ const posA=geo.attributes.position,base=new Float32Array(posA.array),wts=new Float32Array(posA.count*16);
+ const v=new THREE.Vector3();
+ for(let i=0;i<posA.count;i++){v.fromBufferAttribute(posA,i);wts.set(weightsFor(kind,v,0),i*16);}
+ addSkinned(geo,mat,base,wts);
+}
+(async()=>{
+ // Head + hair + choker ONLY from avatar (primitives 5,6,7). No body.
+ const gltf=await loader.loadAsync('../candidates/Rereeeajaaa2-fixed.glb');
+ const meshes=[];gltf.scene.traverse(o=>{if(o.isMesh)meshes.push(o);});
+ gltf.scene.updateMatrixWorld(true);
+ meshes.forEach((mesh,prim)=>{
+   
+   let mat=Array.isArray(mesh.material)?mesh.material[0]:mesh.material;
+   mat=mat.clone();mat.roughness=.9;mat.metalness=0;mat.side=THREE.DoubleSide;
+   if(mat.map)mat.map.colorSpace=THREE.SRGBColorSpace;
+   
+   const pos=mesh.geometry.attributes.position,base=new Float32Array(pos.count*3),wts=new Float32Array(pos.count*16);
+   const v=new THREE.Vector3();
+   for(let i=0;i<pos.count;i++){v.fromBufferAttribute(pos,i).applyMatrix4(mesh.matrixWorld);v.y-=102.5;
+     base.set([v.x,v.y,v.z],i*3);
+     const kind=prim===8?'arm':(prim===9||prim===2||prim===0)?'baju':prim===3?'waist':(prim===1||prim===4)?'sepatu':'head';
+     const side=prim===1?1:prim===4?-1:0;
+     let k2=kind;
+     if(prim===8){const uv=mesh.geometry.attributes.uv;k2=uv.getY(i)<0.50?'arm':'celana';}
+     wts.set(weightsFor(k2,v,side),i*16);}
+   const geo=mesh.geometry.clone();
+   geo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(base),3));
+   addSkinned(geo,mat,base,wts);
+ });
+ const tex=await new THREE.TextureLoader().loadAsync('../rig/denim-jacket/colormap.png');
+ tex.colorSpace=THREE.SRGBColorSpace;
+ const jacket=await fetch('../rig/denim-jacket/garment-cagefit-rereee-arap.json').then(r=>r.json());
+ const boneMap={LowerTorso:'spine',UpperTorso:'chest',Head:'head',LeftUpperArm:'shoulderL',
+  LeftLowerArm:'elbowL',LeftHand:'wristL',RightUpperArm:'shoulderR',RightLowerArm:'elbowR',
+  RightHand:'wristR',Root:'hips',HumanoidRootNode:'hips'};
+ const n=jacket.positions.length/3,jbase=new Float32Array(n*3),jw=new Float32Array(n*16);
+ for(let i=0;i<n;i++){jbase.set(jacket.positions.slice(i*3,i*3+3),i*3);
+  for(let k=0;k<4;k++){const w=jacket.skinWeight[i*4+k];if(w)jw[i*16+BI[boneMap[jacket.bones[jacket.skinIndex[i*4+k]].name]]]+=w;}}
+ const jgeo=new THREE.BufferGeometry();
+ jgeo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(jbase),3));
+ jgeo.setAttribute('normal',new THREE.BufferAttribute(new Float32Array(jacket.normals),3));
+ jgeo.setAttribute('uv',new THREE.BufferAttribute(new Float32Array(jacket.uvs),2));
+ jgeo.setIndex(jacket.indices);
+ addSkinned(jgeo,new THREE.MeshStandardMaterial({map:tex,roughness:.85,metalness:0,side:THREE.DoubleSide}),jbase,jw);
+ 
+ // No cylinder arms/ball hands/waist fillers: real arms, torso, brief mesh above.
+ window.ready=true;window.setPose('rest',0);
+})().catch(e=>{document.title='ERR '+e.message;console.error(e);});
+
+function boneMatrices(pose){
+ const rot={};const R=(n,x=0,y=0,z=0)=>rot[n]=[x,y,z];
+ if(pose==='raise'){R('shoulderL',0,0,-2.3);R('shoulderR',0,0,2.3);R('elbowL',0,0,-.2);R('elbowR',0,0,.2);}
+ if(pose==='walk'){R('hipL',-.38);R('kneeL',.22);R('ankleL',.12);R('hipR',.34);R('kneeR',.42);R('ankleR',-.15);
+  R('shoulderL',.32,0,-.08);R('elbowL',-.3);R('shoulderR',-.32,0,.08);R('elbowR',-.22);
+  R('hips',.05,.1,.03);R('chest',0,-.08,0);}
+ const mats=[];
+ BONES.forEach(([name,parent,joint],i)=>{
+  const e=new THREE.Euler(...(rot[name]||[0,0,0]));
+  const local=new THREE.Matrix4().makeTranslation(joint[0],joint[1],joint[2])
+   .multiply(new THREE.Matrix4().makeRotationFromEuler(e))
+   .multiply(new THREE.Matrix4().makeTranslation(-joint[0],-joint[1],-joint[2]));
+  mats[i]=parent<0?local:mats[parent].clone().multiply(local);
+ });
+ return mats;
+}
+window.setPose=(pose,angleDeg)=>{
+ const mats=boneMatrices(pose),v=new THREE.Vector3(),acc=new THREE.Vector3(),tmp=new THREE.Vector3();
+ for(const s of skinned){
+  const arr=s.geo.attributes.position.array;
+  for(let i=0;i<s.count;i++){
+   v.set(s.base[i*3],s.base[i*3+1],s.base[i*3+2]);acc.set(0,0,0);
+   for(let k=0;k<16;k++){const w=s.weights[i*16+k];if(!w)continue;
+    tmp.copy(v).applyMatrix4(mats[k]);acc.addScaledVector(tmp,w);}
+   arr[i*3]=acc.x;arr[i*3+1]=acc.y;arr[i*3+2]=acc.z;
+  }
+  s.geo.attributes.position.needsUpdate=true;s.geo.computeVertexNormals();
+ }
+ const a=angleDeg*Math.PI/180,dist=10.5;
+ camera.position.set(-Math.sin(a)*dist,0.25,-Math.cos(a)*dist);
+ camera.lookAt(0,-0.05,0);
+ key.position.set(-Math.sin(a+0.6)*9,7,-Math.cos(a+0.6)*9);
+ fill.position.set(-Math.sin(a-0.9)*9,3,-Math.cos(a-0.9)*9);
+ renderer.render(scene,camera);
+};
+window.skinned=skinned;window.ready=false;
+</script></body></html>
